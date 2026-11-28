@@ -1,128 +1,85 @@
-name: Build mt76 for UMS9230
-on: workflow_dispatch
+name: Build 8812au.ko for GKI 6.6.118
 
-# Fixed, non-parametrized build hard-wired to the Teclast P30T / UMS9230
-# reference values. For other devices use build-auto.yml instead.
-env:
-  KCOMMIT: 4ea0fcb5d1308f2f5a5dec0a3a5c8f1b261e00c7
+on:
+  workflow_dispatch:
 
 jobs:
   build:
     runs-on: ubuntu-22.04
     steps:
-      - name: Free disk space
-        run: |
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost
-          df -h
-
-      - name: Install deps
+      - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y bc bison flex libssl-dev libelf-dev \
-            lz4 cpio kmod git curl zip file dwarves
-          pahole --version
+          sudo apt-get install -y bc bison build-essential curl flex git libssl-dev libelf-dev python3 pahole cpio lz4 zstd
 
-      - name: Fetch kernel source (exact commit)
+      - name: Download AOSP Clang Toolchain
         run: |
-          mkdir -p ks
-          URL="https://android.googlesource.com/kernel/common/+archive/${KCOMMIT}.tar.gz"
-          ok=0
-          for try in 1 2 3 4 5; do
-            echo "kernel source download, attempt $try ..."
-            rm -f k.tar.gz
-            if curl -fsSL --retry 3 --retry-delay 3 --retry-all-errors \
-                 --http1.1 "$URL" -o k.tar.gz \
-               && gzip -t k.tar.gz 2>/dev/null; then
-              ok=1; break
-            fi
-            echo "  incomplete/corrupt, retrying..."; sleep 5
-          done
-          [ "$ok" = "1" ] || { echo "::error::Kernel source download failed after 5 attempts (transient googlesource issue) - re-run the job."; exit 1; }
-          tar -xzf k.tar.gz -C ks
-          rm -f k.tar.gz
-          ls ks/Makefile && head -3 ks/Makefile
+          mkdir -p clang && cd clang
+          curl -L "https://googlesource.com" -o clang.tar.gz
+          tar -xzf clang.tar.gz && rm clang.tar.gz
 
-      - name: Fetch Android Clang r450784e
+      - name: Clone AOSP Kernel Common at exact commit
         run: |
-          mkdir -p clang
-          CV="clang-r450784e"
-          got=0
-          fetch() {
-            for try in 1 2 3; do
-              if curl -fsSL --retry 3 --retry-delay 2 "$1" -o c.tar.gz \
-                 && file c.tar.gz | grep -q gzip; then return 0; fi
-              echo "   retry $try failed"; sleep 3
-            done
-            return 1
-          }
-          for BR in android13-release android14-release main master; do
-            URL="https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/$BR/$CV.tar.gz"
-            echo "Trying $BR ..."
-            if fetch "$URL"; then
-              tar -xzf c.tar.gz -C clang && got=1 && echo "OK from $BR" && break
-            fi
-            rm -f c.tar.gz
-          done
-          if [ "$got" != "1" ]; then
-            echo "::error::Could not fetch $CV (after retries). Re-run; googlesource occasionally drops HTTP/2 streams."
-            exit 1
-          fi
-          clang/bin/clang --version
+          mkdir kernel && cd kernel
+          git init
+          git remote add origin https://googlesource.com
+          git fetch --depth 1 origin e56cf6b09cca
+          git checkout FETCH_HEAD
 
-      - name: Configure
-        working-directory: ks
+      - name: Configure & Prepare Kernel Symbols
+        working-directory: kernel
         run: |
-          export PATH=$GITHUB_WORKSPACE/clang/bin:$PATH
-          cat >> arch/arm64/configs/gki_defconfig <<'CFG'
-          CONFIG_WLAN=y
-          CONFIG_CFG80211=m
-          CONFIG_MAC80211=m
-          CONFIG_WLAN_VENDOR_MEDIATEK=y
-          CONFIG_MT76_CORE=m
-          CONFIG_MT76_USB=m
-          CONFIG_MT76x02_LIB=m
-          CONFIG_MT76x02_USB=m
-          CONFIG_MT76x2_COMMON=m
-          CONFIG_MT76x2U=m
-          CFG
-          make LLVM=1 ARCH=arm64 O=out gki_defconfig
-          make LLVM=1 ARCH=arm64 O=out olddefconfig
-          echo "--- result ---"
-          grep -E "CONFIG_(CFG80211=|MAC80211=|MT76|DEBUG_INFO_BTF|LTO_CLANG)" out/.config
+          export PATH="$GITHUB_WORKSPACE/clang/bin:$PATH"
+          export ARCH=arm64
+          export LLVM=1
+          export LLVM_IAS=1
 
-      - name: Add swap
+          # Start from standard GKI defconfig
+          make gki_defconfig
+
+          # Enable cfg80211/mac80211 as modules in case your device lacks them
+          ./scripts/config --module CONFIG_CFG80211
+          ./scripts/config --module CONFIG_MAC80211
+          ./scripts/config --enable CONFIG_CFG80211_WEXT
+          make olddefconfig
+
+          # Match exact vermagic string
+          sed -i 's/CONFIG_LOCALVERSION=""/CONFIG_LOCALVERSION="-android15-8-ge56cf6b09cca-ab15511674-4k"/' .config
+
+          # Build vmlinux + modules to generate accurate Module.symvers & cfg80211.ko
+          make -j$(nproc) LOCALVERSION=""
+
+      - name: Clone and Build rtl8812au
         run: |
-          sudo swapoff -a || true
-          sudo fallocate -l 24G /mnt/swapfile
-          sudo chmod 600 /mnt/swapfile
-          sudo mkswap /mnt/swapfile
-          sudo swapon /mnt/swapfile
-          free -h
+          git clone --depth 1 https://github.com
+          cd rtl8812au
 
-      - name: Build
-        working-directory: ks
+          export PATH="$GITHUB_WORKSPACE/clang/bin:$PATH"
+          export ARCH=arm64
+          export LLVM=1
+          export LLVM_IAS=1
+
+          # Disable x86 flags and configure for ARM64 Android GKI
+          sed -i 's/CONFIG_PLATFORM_I386_PC = y/CONFIG_PLATFORM_I386_PC = n/' Makefile
+          sed -i 's/CONFIG_PLATFORM_ARM64_RPI = n/CONFIG_PLATFORM_ARM64_RPI = y/' Makefile
+
+          make -j$(nproc) \
+            ARCH=arm64 \
+            LLVM=1 \
+            LLVM_IAS=1 \
+            KSRC="$GITHUB_WORKSPACE/kernel" \
+            LOCALVERSION=""
+
+      - name: Collect Kernel Modules
         run: |
-          export PATH=$GITHUB_WORKSPACE/clang/bin:$PATH
-          make LLVM=1 ARCH=arm64 O=out -j$(nproc)
+          mkdir -p out
+          cp rtl8812au/*.ko out/
+          find kernel/net/wireless -name "cfg80211.ko" -exec cp {} out/ \;
+          find kernel/net/mac80211 -name "mac80211.ko" -exec cp {} out/ \;
+          modinfo out/8812au.ko | grep -E "vermagic|depends"
 
-      - name: Show module_layout CRC
-        if: always()
-        working-directory: ks
-        run: |
-          echo "=== module_layout CRC (compare to your device!) ==="
-          grep -w module_layout out/Module.symvers || echo "not found"
-
-      - name: Collect modules
-        if: always()
-        run: |
-          mkdir -p ko
-          find ks/out \( -name "mac80211.ko" -o -name "mt76*.ko" -o -name "cfg80211.ko" \) \
-            -exec cp {} ko/ \; || true
-          cp ks/out/Module.symvers ko/ 2>/dev/null || true
-          ls -la ko/
-
-      - uses: actions/upload-artifact@v4
-        if: always()
+      - name: Upload .ko Artifacts
+        uses: actions/upload-artifact@v4
         with:
-          name: modules
-          path: ko/
+          name: rtl8812au-gki-modules
+          path: out/*.ko
