@@ -1,0 +1,85 @@
+name: Build 8812au.ko for GKI 6.6.118
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison build-essential curl flex git libssl-dev libelf-dev python3 pahole cpio lz4 zstd
+
+      - name: Download AOSP Clang Toolchain
+        run: |
+          mkdir -p clang && cd clang
+          curl -L "https://googlesource.com" -o clang.tar.gz
+          tar -xzf clang.tar.gz && rm clang.tar.gz
+
+      - name: Clone AOSP Kernel Common at exact commit
+        run: |
+          mkdir kernel && cd kernel
+          git init
+          git remote add origin https://googlesource.com
+          git fetch --depth 1 origin e56cf6b09cca
+          git checkout FETCH_HEAD
+
+      - name: Configure & Prepare Kernel Symbols
+        working-directory: kernel
+        run: |
+          export PATH="$GITHUB_WORKSPACE/clang/bin:$PATH"
+          export ARCH=arm64
+          export LLVM=1
+          export LLVM_IAS=1
+
+          # Start from standard GKI defconfig
+          make gki_defconfig
+
+          # Enable cfg80211/mac80211 as modules in case your device lacks them
+          ./scripts/config --module CONFIG_CFG80211
+          ./scripts/config --module CONFIG_MAC80211
+          ./scripts/config --enable CONFIG_CFG80211_WEXT
+          make olddefconfig
+
+          # Match exact vermagic string
+          sed -i 's/CONFIG_LOCALVERSION=""/CONFIG_LOCALVERSION="-android15-8-ge56cf6b09cca-ab15511674-4k"/' .config
+
+          # Build vmlinux + modules to generate accurate Module.symvers & cfg80211.ko
+          make -j$(nproc) LOCALVERSION=""
+
+      - name: Clone and Build rtl8812au
+        run: |
+          git clone --depth 1 https://github.com
+          cd rtl8812au
+
+          export PATH="$GITHUB_WORKSPACE/clang/bin:$PATH"
+          export ARCH=arm64
+          export LLVM=1
+          export LLVM_IAS=1
+
+          # Disable x86 flags and configure for ARM64 Android GKI
+          sed -i 's/CONFIG_PLATFORM_I386_PC = y/CONFIG_PLATFORM_I386_PC = n/' Makefile
+          sed -i 's/CONFIG_PLATFORM_ARM64_RPI = n/CONFIG_PLATFORM_ARM64_RPI = y/' Makefile
+
+          make -j$(nproc) \
+            ARCH=arm64 \
+            LLVM=1 \
+            LLVM_IAS=1 \
+            KSRC="$GITHUB_WORKSPACE/kernel" \
+            LOCALVERSION=""
+
+      - name: Collect Kernel Modules
+        run: |
+          mkdir -p out
+          cp rtl8812au/*.ko out/
+          find kernel/net/wireless -name "cfg80211.ko" -exec cp {} out/ \;
+          find kernel/net/mac80211 -name "mac80211.ko" -exec cp {} out/ \;
+          modinfo out/8812au.ko | grep -E "vermagic|depends"
+
+      - name: Upload .ko Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: rtl8812au-gki-modules
+          path: out/*.ko
