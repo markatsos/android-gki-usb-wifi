@@ -17,3 +17,6 @@ ko/
 out/
 *.zip
 *.log
+
+# Per-device output from detect.sh — belongs on the device, not in the repo.
+device-profile.txt

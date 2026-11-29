@@ -41,7 +41,6 @@ KVER="$(printf '%s' "$KREL" | cut -d- -f1)"      # e.g. 5.15.178
 KHASH="$(printf '%s' "$KREL" | tr '-' '\n' | grep -E '^g[0-9a-f]{7,}$' | head -1 | sed 's/^g//')"
 # android branch token, e.g. android13
 KBRANCH="$(printf '%s' "$KREL" | tr '-' '\n' | grep -E '^android[0-9]+$' | head -1)"
-KGEN="${KBRANCH}-${KVER%.*}.${KVER##*.}"          # rough; refined below
 
 kv "kernel_release" "$KREL"
 kv "kernel_version" "$KVER"
@@ -54,10 +53,29 @@ KMAJ="${MAJMIN%%.*}"; KMIN="${MAJMIN##*.}"
 IS_GKI=yes
 if [ "$KMAJ" -lt 5 ] 2>/dev/null; then IS_GKI=no; fi
 if [ "$KMAJ" -eq 5 ] 2>/dev/null && [ "$KMIN" -lt 10 ] 2>/dev/null; then IS_GKI=no; fi
+# Map kernel generation -> ACK branch. Custom kernels often strip the androidNN
+# token from uname -r (e.g. "6.6.142-4k-g7750565ada3d"), so fall back to the
+# kernel version, which pins the branch on its own for 6.1 and newer.
+ack_from_majmin() {
+  case "$1" in
+    6.18) echo "android17-6.18";;
+    6.12) echo "android16-6.12";;
+    6.6)  echo "android15-6.6";;
+    6.1)  echo "android14-6.1";;
+    5.15) echo "android13-5.15 or android14-5.15";;
+    5.10) echo "android12-5.10 or android13-5.10";;
+    *)    echo "";;
+  esac
+}
 if [ -n "$KBRANCH" ]; then
   ACK_BRANCH="${KBRANCH}-${MAJMIN}"
 else
-  ACK_BRANCH="unknown (no androidNN token in uname -r)"
+  GUESS="$(ack_from_majmin "$MAJMIN")"
+  if [ -n "$GUESS" ]; then
+    ACK_BRANCH="$GUESS  (inferred from kernel $MAJMIN; no androidNN token in uname -r)"
+  else
+    ACK_BRANCH="unknown (no androidNN token in uname -r)"
+  fi
 fi
 kv "gki_kernel"       "$IS_GKI  (GKI starts at 5.10; yours is $MAJMIN)"
 kv "ack_branch_guess" "$ACK_BRANCH"
@@ -185,6 +203,9 @@ usb_hint() {
     0bda:0811) echo "rtl88xxau_oot|none(in-driver)|RTL8811AU (OUT-OF-TREE)";;
     2357:0108) echo "rtl88xxau_oot|none(in-driver)|RTL8812AU (TP-Link Archer T4U; OUT-OF-TREE)";;
     2357:0101) echo "rtl88xxau_oot|none(in-driver)|RTL8812AU (TP-Link; OUT-OF-TREE)";;
+    2357:011e) echo "rtl88xxau_oot|none(in-driver)|RTL8812AU (TP-Link Archer T4U; OUT-OF-TREE)";;
+    2357:011f) echo "rtl88xxau_oot|none(in-driver)|RTL8812AU (TP-Link Archer T4U v2; OUT-OF-TREE)";;
+    2357:0120) echo "rtl88xxau_oot|none(in-driver)|RTL8821AU/8811AU (TP-Link Archer T2U Plus; OUT-OF-TREE - see note)";;
     0e66:0022) echo "rtl88xxau_oot|none(in-driver)|RTL8812AU (Hawking; OUT-OF-TREE)";;
     *) echo "unknown|unknown|unrecognized - look up the USB ID";;
   esac
@@ -203,10 +224,11 @@ for d in /sys/bus/usb/devices/*/idProduct; do
   desc=$(printf '%s' "$hint" | cut -d'|' -f3)
   # only report likely wifi (known ids, or has a wireless-ish interface)
   case "$id" in
-    0e8d:*|0bda:*|148f:*|0cf3:*|0846:*|2717:*|0b05:*|057c:*|07d1:*|2001:*|2357:*|040d:*|13b1:*|083a:*|0e66:*|040d:*)
+    0e8d:*|0bda:*|148f:*|0cf3:*|0846:*|2717:*|0b05:*|057c:*|07d1:*|2001:*|2357:*|040d:*|13b1:*|083a:*|0e66:*)
       FOUND="$id"
       USB_ID_FOUND="$id"
       CHIPSET_DESC="$desc"
+      DRIVER="$drv"          # consumed by the per-driver notes in the verdict
       kv "usb_wifi_found" "$id at $(basename "$dir")"
       kv "  chipset"      "$desc"
       kv "  driver"       "$drv"
@@ -260,9 +282,24 @@ fi
 if [ "$REF" = "yes" ] && [ "$COMMIT_OK" != "yes" ]; then
   COMMIT_OK=yes   # known-good reference: commit is public (verified 4ea0fcb5d130)
 fi
-[ "$COMMIT_OK" = "no" ] && [ -n "$KHASH" ] && say "WARNING: kernel commit not confirmed public - if the build's module_layout CRC differs from yours, you must locate matching source (vendor GPL drop)."
-[ -z "$KHASH" ] && say "NOTE: no git hash in uname -r (typical for custom kernels) - the exact source cannot be identified automatically."
-[ "$MODVER" = "y" ] && say "NOTE: MODVERSIONS=y - modules MUST be built from the exact commit (this is normal for GKI)."
+if [ "$COMMIT_OK" = "no" ] && [ "$IS_GKI" = "yes" ]; then
+  say "YOUR EXACT COMMIT IS NOT ON ACK - but this is NOT a dead end."
+  say "  Common on custom/repacked GKI kernels (e.g. a '-4k' page-size rebuild)."
+  say "  The module_layout CRC depends on STRUCT LAYOUT, not on the commit hash,"
+  say "  so within one KMI generation a DIFFERENT commit often produces the SAME"
+  say "  CRC - and then modules built from it load fine on your kernel."
+  say ""
+  say "  Try this before giving up:"
+  say "    1. Run the workflow with kbranch = ${ACK_BRANCH%% *}"
+  say "    2. Set kcommit = auto   (uses that branch's newest commit)"
+  say "    3. Flash the result and check:  dmesg | grep -i module_layout"
+  say "       - no complaint  -> it worked, you're done"
+  say "       - 'disagrees about version of symbol module_layout' -> CRC differs;"
+  say "         then you do need your vendor's GPL source drop."
+  say "  One build and one flash tells you - cheaper than hunting vendor source."
+fi
+[ -z "$KHASH" ] && say "NOTE: no git hash in uname -r (typical for custom kernels) - the exact source cannot be identified automatically; use the branch-tip path above."
+[ "$MODVER" = "y" ] && say "NOTE: MODVERSIONS=y (normal for GKI) - the module_layout CRC must match. Build from your own commit when it is public; otherwise use the branch-tip path above."
 [ "$BTF" = "y" ] && say "NOTE: BTF=y - build must keep BTF enabled (workflow installs pahole)."
 [ "$LTOTHIN" = "y" ] && say "NOTE: thin LTO in use - set LTO thin in the workflow to match."
 case "${DRIVER:-}" in
@@ -270,7 +307,12 @@ case "${DRIVER:-}" in
     say "NOTE: this adapter needs an OUT-OF-TREE Realtek driver (RTL8812/8814/8821AU)."
     say "      The workflow builds it from an external repo (default: aircrack-ng/rtl8812au)."
     say "      Success is less guaranteed than in-tree drivers; the driver must support"
-    say "      your kernel version. If it fails to build, try a different driver branch." ;;
+    say "      your kernel version. If it fails to build, try a different driver branch."
+    case "$USB_ID_FOUND" in
+      2357:0120)
+        say "      For 8811AU/8821AU specifically, morrownr/8821au-20210708 is the"
+        say "      better-maintained repo - set it as oot_repo (branch: main)." ;;
+    esac ;;
   rtl8xxxu)
     say "NOTE: RTL8188/8192 via in-tree rtl8xxxu. Monitor-mode/injection support varies by chip." ;;
   rt2800usb)

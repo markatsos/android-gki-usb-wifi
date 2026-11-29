@@ -57,13 +57,23 @@ short, you need:
 - A **GKI kernel** (5.10 / 5.15 / 6.1 / 6.6 — i.e. most devices on Android 12+)
 - Module signature enforcement **off** (`CONFIG_MODULE_SIG_FORCE` not set) — the
   default on virtually all shipping Android kernels, since there's no Secure Boot
-- Your kernel's **source commit public** on the Android Common Kernel tree
-  (`detect.sh` verifies this with a live request)
+- Kernel source you can build against on the Android Common Kernel tree.
+  `detect.sh` checks whether your exact commit is public — but if it isn't, see
+  the note below, because that is **not** the dead end it looks like
 - NetHunter (or a Kali chroot) for the userspace tools (`iw`, `airodump-ng`)
 
 If those hold, the method works — it is **not** limited to the Teclast P30T; that
 device is just the fully-tested reference. Devices with **no** custom NetHunter
 kernel are exactly the ones this helps most.
+
+**If your exact commit isn't public** (common on custom or repacked kernels):
+build against the newest commit on your kernel's ACK branch instead — set
+`kcommit = auto` in the workflow. The `module_layout` CRC follows **struct
+layout**, not the commit hash, so a different commit in the same KMI generation
+can produce the same CRC. One flash tells you: no `module_layout` complaint in
+`dmesg` means it matched, and that is far cheaper than hunting for a vendor
+source drop that may not exist. See
+[COMPATIBILITY.md](COMPATIBILITY.md#your-kernel-commit-isnt-public-still-worth-trying).
 
 ## Support matrix
 
@@ -80,7 +90,7 @@ hardware-verified · OOT = out-of-tree, may not build on every kernel.
 | `rt2800usb` | RT5370/5372/3070/3072/2870/3572 | yes | none | built (no firmware needed) |
 | `ath9k_htc` | AR9271, AR7010 | yes | `htc_9271.fw`/`htc_7010.fw` | built (proven on this SoC in prior work) |
 | `rtl8xxxu` | RTL8188CU/EU, RTL8192CU/EU | yes | none | built |
-| `rtl88xxau_oot` | RTL8812AU/8814AU/8811AU/8821AU | **no** | in-driver | OOT |
+| `rtl88xxau_oot` | RTL8812AU/8814AU/8811AU/8821AU | **no** | in-driver | OOT — no verified report yet; one open thread ([#5](../../issues/5)) |
 
 \* **"in-tree" isn't a guarantee on GKI.** GKI kernels export only an approved
 symbol list (the KMI), so a driver can build perfectly and still fail to load
@@ -88,7 +98,7 @@ with `Unknown symbol …`. `mt7601u` hits this (`firmware_request_cache`); the
 workflow patches it automatically. See
 [TROUBLESHOOTING.md](TROUBLESHOOTING.md#module-builds-fine-but-wont-load-unknown-symbol-x-err--2).
 
-`detect.sh` recognizes ~55 USB IDs across these families and picks the driver +
+`detect.sh` recognizes 50+ USB IDs across these families and picks the driver +
 firmware automatically. It also flags adapters that show up in **CD-ROM /
 driver-install mode** (e.g. `0bda:1a2b`) — those need `usb_modeswitch` before
 they present as Wi-Fi at all. If yours isn't listed it prints `unrecognized` — the
@@ -98,14 +108,17 @@ adapter may still work; you'll just need to identify the chipset yourself.
 
 | Device | SoC | Status |
 |---|---|---|
-| Teclast P30T | Unisoc UMS9230 (T615) | **tested** |
+| Teclast P30T | Unisoc UMS9230 (T615) | **tested** (reference device) |
+| Poco F7 | Snapdragon, GKI 6.6 | reported, **not yet verified** — [#5](../../issues/5) |
 | Other UMS9230/T615 on the same kernel string | Unisoc | likely (shared reference image) |
 | Any other GKI device | any | works if `detect.sh` says buildable |
 
 ### Kernel generations
 
-`android12-5.10` · `android13-5.15` · `android14-6.1` · `android15-6.6`
-(the `kbranch` build input; `detect.sh` reports which one you're on).
+`android12-5.10` · `android13-5.15` · `android14-5.15` · `android14-6.1` ·
+`android15-6.6` · `android16-6.12`
+(the `kbranch` build input; `detect.sh` reports which one you're on, and infers
+it from the kernel version when `uname -r` carries no `androidNN` token).
 
 **A GKI caveat worth knowing:** GKI kernels only export the symbols on Google's
 approved **KMI list**. Some in-tree drivers call helpers that aren't exported, so
@@ -114,10 +127,16 @@ is only an optimisation the workflow patches it out automatically (it does this
 for `mt7601u`); where it's essential, that driver can't run as an external module
 on a stock GKI kernel. See [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
 
-**Honest limits:** modules only load if your kernel's commit is **public** on
-the Android Common Kernel tree and the kernel doesn't enforce module signatures.
-`detect.sh` checks both and tells you plainly. If your vendor never published
-matching source, no build can produce loadable modules — a hard limit, not a bug.
+**Honest limits:** modules only load if the build's `module_layout` CRC matches
+your kernel's and the kernel doesn't enforce module signatures. `detect.sh`
+checks both and tells you plainly.
+
+The CRC is the softer of the two. It's derived from **struct layout**, so a
+public ACK commit that isn't literally yours often still matches — try
+`kcommit = auto` before concluding your device is out. `MODULE_SIG_FORCE=y` is
+the genuinely hard stop: no unsigned module will ever load, and that's a
+property of your kernel, not a bug here. Rare on shipping Android kernels, since
+there's no Secure Boot to anchor it.
 
 ---
 

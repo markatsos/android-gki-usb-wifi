@@ -7,11 +7,11 @@ on:
   workflow_dispatch:
     inputs:
       kbranch:
-        description: "ACK branch matching your kernel: android12-5.10 | android13-5.15 | android14-6.1 | android15-6.6"
+        description: "ACK branch matching your kernel: android12-5.10 | android13-5.15 | android14-5.15 | android14-6.1 | android15-6.6 | android16-6.12"
         required: true
         default: "android13-5.15"
       kcommit:
-        description: "Exact ACK commit (COMMIT_SHORT / full hash). Overrides kbranch tip if set."
+        description: "Exact ACK commit from detect.sh, or 'auto' to use the newest commit on kbranch (use auto when your own commit isn't public)."
         required: true
         default: "4ea0fcb5d1308f2f5a5dec0a3a5c8f1b261e00c7"
       clang_ver:
@@ -67,21 +67,45 @@ jobs:
             lz4 cpio kmod git curl zip file dwarves
           pahole --version
 
-      - name: Verify commit is public
+      - name: Resolve and verify kernel commit
+        env:
+          BR: ${{ github.event.inputs.kbranch }}
+          IN: ${{ github.event.inputs.kcommit }}
         run: |
-          H="${{ github.event.inputs.kcommit }}"
+          set -e
+          H="$IN"
+
+          # 'auto' = newest commit on the branch. This is the path to use when
+          # your own kernel's commit isn't on ACK (custom/repacked GKI kernels):
+          # module_layout CRC follows struct layout, not the commit hash, so a
+          # different commit in the same KMI generation often still matches.
+          case "$H" in
+            ""|auto|AUTO|tip|latest|head|HEAD)
+              echo "resolving newest commit on $BR ..."
+              JSON=$(curl -sf "https://android.googlesource.com/kernel/common/+log/refs/heads/$BR?n=1&format=JSON" | tail -n +2)
+              H=$(printf '%s' "$JSON" | grep -o '"commit": *"[0-9a-f]\{40\}"' | head -1 | grep -o '[0-9a-f]\{40\}')
+              if [ -z "$H" ]; then
+                echo "::error::Could not resolve the newest commit on branch '$BR'. Check the branch name against https://source.android.com/docs/core/architecture/kernel/android-common"
+                exit 1
+              fi
+              echo "$BR tip = $H"
+              ;;
+          esac
+
           CODE=$(curl -s -o /dev/null -w '%{http_code}' \
             "https://android.googlesource.com/kernel/common/+/$H")
           echo "gitiles HTTP $CODE for $H"
           if [ "$CODE" != "200" ]; then
-            echo "::error::Commit $H is not public on ACK. Your vendor kernel source isn't on the common tree; this workflow can't fetch matching source, so CRCs won't line up. Find the vendor GPL drop for your device."
+            echo "::error::Commit $H is not public on the Android Common Kernel tree. This is common on custom or repacked kernels and is NOT necessarily a dead end: re-run this workflow with kcommit = auto, which builds against the newest commit on $BR. The module_layout CRC depends on struct layout rather than the commit hash, so within one KMI generation a different commit can produce the same CRC: genksyms hashes the type graph of each exported symbol, and the commit hash is not an input. Flash the result and check dmesg for 'disagrees about version of symbol module_layout' - if that line is absent, it worked. Only if the CRC really differs do you need your vendor's GPL source drop."
             exit 1
           fi
+
+          echo "KCOMMIT=$H" >> "$GITHUB_ENV"
 
       - name: Fetch kernel source (exact commit)
         run: |
           mkdir -p ks
-          URL="https://android.googlesource.com/kernel/common/+archive/${{ github.event.inputs.kcommit }}.tar.gz"
+          URL="https://android.googlesource.com/kernel/common/+archive/${KCOMMIT}.tar.gz"
           # googlesource occasionally drops the HTTP/2 stream mid-transfer, which
           # gives "unexpected end of file" / "Unexpected EOF in archive". Download
           # to a file first, verify it, and retry before extracting.
@@ -317,7 +341,12 @@ jobs:
         if: always()
         run: |
           set -e
-          COMMIT="${{ github.event.inputs.kcommit }}"
+          COMMIT="${KCOMMIT:-${{ github.event.inputs.kcommit }}}"
+          # KCOMMIT is only unset if the resolve step failed; don't name a package
+          # after a placeholder like "auto".
+          case "$COMMIT" in
+            *[!0-9a-fA-F]*|"") echo "packaging: no resolved commit ($COMMIT) - skipping"; exit 0 ;;
+          esac
           SHORT="$(echo "$COMMIT" | cut -c1-12)"
           DRIVER="${{ github.event.inputs.driver }}"
 

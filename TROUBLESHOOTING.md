@@ -108,13 +108,22 @@ With `CONFIG_MODVERSIONS`, the `module_layout` CRC must match exactly.
 
 **Fix:**
 - On the reference device (P30T / UMS9230) use the release binaries — they match.
-- On any other device you **must build your own** against your exact kernel:
+- On any other device you **must build your own** against your kernel:
   ```
   sh scripts/detect.sh      # shows your commit + config
   ```
   Then run the parametrized workflow with those values, and compare the
   `module_layout` CRC in the build log to your kernel. If they differ, the
   `kcommit` / `btf` / `lto` inputs don't match your device — recheck them.
+  **`btf` and `lto` are the usual culprits**: both change `struct module`, so
+  getting either wrong guarantees a mismatch even with the right commit.
+
+**If `detect.sh` says your commit isn't public**, don't stop there. The CRC is
+computed from **struct layout**, not from the commit hash, so a different commit
+on the same ACK branch can yield the same CRC — `genksyms` hashes the type graph
+of each exported symbol, and the commit hash is not one of its inputs. Re-run the
+workflow with `kbranch` = your kernel generation and **`kcommit = auto`**. Only
+if that still mismatches do you need your vendor's GPL source drop.
 
 ---
 
