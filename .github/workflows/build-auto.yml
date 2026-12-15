@@ -30,6 +30,10 @@ on:
         description: "Driver: mt76x2u | mt76x0u | mt7601u | rt2800usb | ath9k_htc | rtl8xxxu | rtl88xxau_oot"
         required: true
         default: "mt76x2u"
+      usb_id:
+        description: "Your adapter's USB ID from detect.sh, e.g. 2357:010c. Optional; only needed when it differs from the driver's default."
+        required: false
+        default: ""
       oot_repo:
         description: "For rtl88xxau_oot only: git URL of the out-of-tree driver"
         required: false
@@ -357,9 +361,17 @@ jobs:
             mt7601u)  DRVNAME=mt7601u;  LEAF=mt7601u.ko;  FW="mediatek/mt7601u.bin"; USBID="148f:7601" ;;
             rt2800usb) DRVNAME=rt2800usb; LEAF=rt2800usb.ko; FW=""; USBID="148f:5370" ;;
             ath9k_htc) DRVNAME=ath9k_htc; LEAF=ath9k_htc.ko; FW="ath9k_htc/htc_9271-1.4.0.fw ath9k_htc/htc_7010-1.4.0.fw"; USBID="0cf3:9271" ;;
-            rtl8xxxu) DRVNAME=rtl8xxxu; LEAF=rtl8xxxu.ko; FW=""; USBID="0bda:8178" ;;
+            rtl8xxxu) DRVNAME=rtl8xxxu; LEAF=rtl8xxxu.ko; FW="rtlwifi/rtl8188eufw.bin rtlwifi/rtl8192eu_nic.bin rtlwifi/rtl8192cufw_TMSC.bin"; USBID="0bda:8179" ;;
             *) echo "packaging: unsupported driver $DRIVER for Magisk zip (in-tree only)"; exit 0 ;;
           esac
+
+          # One driver covers many adapters, so the default USB ID above is only
+          # a guess. detect.sh prints the real one; pass it as the usb_id input
+          # and service.sh will bind the right device at boot.
+          if [ -n "${{ github.event.inputs.usb_id }}" ]; then
+            USBID="${{ github.event.inputs.usb_id }}"
+            echo "packaging: USB ID overridden -> $USBID"
+          fi
 
           PKG="pkg"
           rm -rf "$PKG"; mkdir -p "$PKG/modules" "$PKG/firmware" "$PKG/META-INF/com/google/android"

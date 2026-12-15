@@ -90,17 +90,22 @@ if [ -f "$PROFILE" ]; then
 fi
 case "$FW_LIST" in ""|unknown) FW_LIST="mt7662.bin,mt7662_rom_patch.bin";; esac
 
-LF_MTK="https://gitlab.com/kernel-firmware/linux-firmware/-/raw/main/mediatek"
-LF_ATH="https://gitlab.com/kernel-firmware/linux-firmware/-/raw/main/ath9k_htc"
+LF="https://gitlab.com/kernel-firmware/linux-firmware/-/raw/main"
 echo "[*] Fetching firmware: $FW_LIST"
 OIFS=$IFS; IFS=','
 for f in $FW_LIST; do
   case "$f" in
-    none*|"") continue;;
-    mt76*)     url="$LF_MTK/$f";;
-    htc_9271*) url="$LF_ATH/$f";;
-    *)         url="$LF_MTK/$f";;
+    none*|"")  continue;;
+    */*)       url="$LF/$f";;            # already a path, e.g. rtlwifi/rtl8188eufw.bin
+    mt76*)     url="$LF/mediatek/$f";;
+    htc_9271*) url="$LF/ath9k_htc/$f";;
+    rtl*)      url="$LF/rtlwifi/$f";;
+    *)         url="$LF/mediatek/$f";;
   esac
+  # Keep any subdirectory: the driver asks for the name it was compiled with.
+  # mt76 on 5.15 asks for "mt7662.bin" (flat); rtl8xxxu asks for
+  # "rtlwifi/rtl8188eufw.bin", so that path has to survive to the firmware dir.
+  case "$f" in */*) mkdir -p "$HOME_DIR/$(dirname "$f")";; esac
   echo "    - $f"
   curl -fsSL "$url" -o "$HOME_DIR/$f" || echo "      [!] failed: $f (grab it manually)"
 done

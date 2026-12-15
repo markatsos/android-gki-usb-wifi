@@ -192,7 +192,10 @@ usb_hint() {
     0bda:8178) echo "rtl8xxxu|none|RTL8192CU";;
     0bda:817a) echo "rtl8xxxu|none|RTL8188CU";;
     0bda:818b) echo "rtl8xxxu|none|RTL8192EU";;
-    0bda:8179) echo "rtl8xxxu|none|RTL8188EU";;
+    0bda:8179) echo "rtl8xxxu|rtlwifi/rtl8188eufw.bin|RTL8188EUS";;
+    2357:010c) echo "rtl8xxxu|rtlwifi/rtl8188eufw.bin|RTL8188EUS (TP-Link TL-WN722N v2/v3)";;
+    2357:0111) echo "rtl8xxxu|rtlwifi/rtl8188eufw.bin|RTL8188EUS (TP-Link TL-WN727N v5)";;
+    0bda:0179) echo "rtl8xxxu|rtlwifi/rtl8188eufw.bin|RTL8188ETV";;
     2001:330d) echo "rtl8xxxu|none|RTL8192CU (D-Link DWA-131)";;
     0bda:8172) echo "rtl8xxxu|none|RTL8191SU";;
     # --- Realtek OUT-OF-TREE (rtl88xxau_oot) : RTL8812/8814/8821 AU ---
@@ -244,6 +247,40 @@ for d in /sys/bus/usb/devices/*/idProduct; do
   esac
 done
 [ -z "$FOUND" ] && { kv "usb_wifi_found" "none (plug the adapter in and re-run)"; echo "USB_ID=" >> "$OUT"; }
+
+# Is the driver ALREADY in this kernel? Custom kernels often enable extra Wi-Fi
+# drivers, and then there is nothing to build. Worth knowing before a 40-minute
+# CI run.
+drv_cfg() {
+  case "$1" in
+    mt76x2u)   echo CONFIG_MT76x2U;;
+    mt7601u)   echo CONFIG_MT7601U;;
+    mt76x0u)   echo CONFIG_MT76x0U;;
+    rtl8xxxu)  echo CONFIG_RTL8XXXU;;
+    ath9k_htc) echo CONFIG_ATH9K_HTC;;
+    carl9170)  echo CONFIG_CARL9170;;
+    rt2800usb) echo CONFIG_RT2800USB;;
+    *)         echo "";;
+  esac
+}
+ALREADY=no
+if [ -n "${DRIVER:-}" ] && [ "$DRIVER" != "unknown" ]; then
+  C=$(drv_cfg "$DRIVER")
+  if [ -n "$C" ]; then
+    V=$(zcat "$CFG" 2>/dev/null | grep -E "^$C=" | head -1)
+    case "$V" in
+      *=y) ALREADY=builtin; kv "driver_in_kernel" "$C=y - ALREADY BUILT IN, no build needed";;
+      *=m) ALREADY=module;  kv "driver_in_kernel" "$C=m - built as a module; look in /vendor/lib/modules";;
+      *)   kv "driver_in_kernel" "$C not set - you need to build it";;
+    esac
+  fi
+  # a loaded module beats any config guess
+  lsn=$(printf '%s' "$DRIVER" | tr '-' '_')
+  if lsmod 2>/dev/null | grep -q "^$lsn "; then
+    ALREADY=loaded; kv "driver_loaded" "$DRIVER is loaded RIGHT NOW"
+  fi
+fi
+echo "DRIVER_PRESENT=$ALREADY" >> "$OUT"
 say ""
 
 # ---------------------------------------------------------- environment
@@ -266,6 +303,25 @@ say ""
 # ------------------------------------------------------------- verdict
 say "=== VERDICT ==="
 BLOCK=0
+case "$ALREADY" in
+  loaded)
+    say "STOP - $DRIVER IS ALREADY LOADED. You do not need this project."
+    say "  Check for the interface:   ip link        (look for wlan1)"
+    say "  Then set monitor mode:     ip link set wlan1 down"
+    say "                             iw dev wlan1 set type monitor"
+    say "                             ip link set wlan1 up"
+    say "" ;;
+  builtin)
+    say "GOOD NEWS - your kernel already has this driver built in."
+    say "  Nothing to build. Plug the adapter in and run:  ip link"
+    say "  If wlan1 appears, go straight to monitor mode."
+    say "" ;;
+  module)
+    say "Your kernel ships this driver as a module - look for the .ko first:"
+    say "  ls /vendor/lib/modules/ | grep -i \"\$(echo \$DRIVER | cut -c1-5)\""
+    say "  If it is there, insmod it instead of building anything."
+    say "" ;;
+esac
 if [ "$IS_GKI" = "no" ]; then
   say "NOT GKI: kernel $KVER predates the Generic Kernel Image (5.10+)."
   say "  The automated workflow targets ACK/GKI kernels, so it cannot fetch"
@@ -314,7 +370,14 @@ case "${DRIVER:-}" in
         say "      better-maintained repo - set it as oot_repo (branch: main)." ;;
     esac ;;
   rtl8xxxu)
-    say "NOTE: RTL8188/8192 via in-tree rtl8xxxu. Monitor-mode/injection support varies by chip." ;;
+    say "NOTE: RTL8188/8192 via in-tree rtl8xxxu. Monitor mode works; injection"
+    say "      support varies by chip. Build THIS first - it is in-tree, so it"
+    say "      compiles cleanly against the GKI KMI."
+    say "      On kernel 6.3+ rtl8xxxu absorbed the old staging r8188eu driver,"
+    say "      so for RTL8188EU this is the current driver - the out-of-tree"
+    say "      'rtl8188eus' repos are for older kernels and are now deprecated."
+    say "      Only if injection fails is the OOT driver worth a try."
+    say "      Firmware needed: rtlwifi/rtl8188eufw.bin (from linux-firmware)." ;;
   rt2800usb)
     say "NOTE: rt2800usb has good monitor/injection support and needs no firmware file." ;;
   mt7601u)
