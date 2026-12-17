@@ -75,6 +75,12 @@ can produce the same CRC. One flash tells you: no `module_layout` complaint in
 source drop that may not exist. See
 [COMPATIBILITY.md](COMPATIBILITY.md#your-kernel-commit-isnt-public-still-worth-trying).
 
+**If your kernel isn't from ACK at all** — a vendor kernel such as `5.4-qgki`, a
+pre-GKI 4.x kernel, or a custom fork — the workflow can't build for you, but the
+method still works and is often *simpler*: with `cfg80211` and `mac80211` built
+into your kernel there is only one `.ko` to produce. See
+[docs/VENDOR-KERNELS.md](docs/VENDOR-KERNELS.md).
+
 ## Support matrix
 
 Legend: tested = verified on real hardware · built = compiles but not

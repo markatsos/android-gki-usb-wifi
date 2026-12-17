@@ -328,9 +328,12 @@ if [ "$IS_GKI" = "no" ]; then
   say "  matching source for you. You are NOT out of options:"
   say "   - First check if your kernel ALREADY supports the adapter:"
   say "       plug it in, then run:  ip link    (look for wlan1)"
-  say "   - If you run a CUSTOM kernel, its source is usually published (GPL)."
-  say "     Build the driver as an external module against THAT source, or ask"
-  say "     its maintainer to enable it. Many 4.x pentest kernels already do."
+  say "   - If you run a CUSTOM or VENDOR kernel, its source is usually published"
+  say "     (GPL). Build the driver as an external module against THAT source, or"
+  say "     ask its maintainer to enable it - it is one defconfig line for them."
+  say "   - If cfg80211 and mac80211 are built into your kernel, you only need to"
+  say "     build the ONE usb driver .ko, which is simpler than the GKI path."
+  say "   - Full guide: docs/VENDOR-KERNELS.md in this repo."
   BLOCK=1
 fi
 [ "$MODULES" = "n" ] && { say "BLOCKER: CONFIG_MODULES=n - kernel cannot load modules at all."; BLOCK=1; }
