@@ -25,12 +25,20 @@ sleep 20
 # 2) stage firmware where the kernel loader can read it
 FWDIR=/data/local/tmp/fw
 mkdir -p "$FWDIR"
-for f in "$FW"/*; do
-  [ -e "$f" ] || continue
-  b=$(basename "$f")
-  cp "$f" "$FWDIR/$b"
-  chmod 644 "$FWDIR/$b"
-  chcon u:object_r:vendor_file:s0 "$FWDIR/$b" 2>/dev/null
+# Walk subdirectories: a driver asks for the exact name it was compiled with,
+# which may include a directory (rtl8xxxu wants "rtlwifi/rtl8188eufw.bin").
+# Preserve the tree, and keep a flat copy for drivers that ask for a bare name.
+find "$FW" -type f 2>/dev/null | while read -r f; do
+  rel=${f#"$FW"/}
+  mkdir -p "$FWDIR/$(dirname "$rel")"
+  cp "$f" "$FWDIR/$rel"
+  chmod 644 "$FWDIR/$rel"
+  chcon u:object_r:vendor_file:s0 "$FWDIR/$rel" 2>/dev/null
+done
+# label the directories too, or the loader cannot traverse into them
+find "$FWDIR" -type d 2>/dev/null | while read -r d; do
+  chmod 755 "$d"
+  chcon u:object_r:vendor_file:s0 "$d" 2>/dev/null
 done
 echo "$FWDIR" > /sys/module/firmware_class/parameters/path 2>/dev/null
 log "firmware staged at $FWDIR"

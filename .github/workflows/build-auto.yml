@@ -383,9 +383,19 @@ jobs:
 
           # firmware (fetched from linux-firmware)
           LF="https://gitlab.com/kernel-firmware/linux-firmware/-/raw/main"
+          # Keep the subdirectory AND drop a flat copy. Which name the kernel
+          # asks for is baked into the driver at compile time: mt76 on 5.15 asks
+          # for "mt7662.bin", newer mt76 for "mediatek/mt7662.bin", and rtl8xxxu
+          # always for "rtlwifi/rtl8188eufw.bin". Shipping both spellings costs a
+          # few hundred KB and removes a whole class of "firmware load failed -2".
           for f in $FW; do
-            out="$PKG/firmware/$(basename "$f")"
-            curl -fsSL "$LF/$f" -o "$out" && echo "fw: $(basename "$f")" || echo "WARN: fw $f missing"
+            mkdir -p "$PKG/firmware/$(dirname "$f")"
+            if curl -fsSL "$LF/$f" -o "$PKG/firmware/$f"; then
+              cp "$PKG/firmware/$f" "$PKG/firmware/$(basename "$f")"
+              echo "fw: $f (+ flat copy)"
+            else
+              echo "WARN: fw $f missing"
+            fi
           done
 
           # module.prop (your design - commit hash in id/version, warning in desc)
